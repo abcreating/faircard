@@ -2,11 +2,12 @@
 // Provider router. The UI only talks to this.
 //
 // Routing:
-//   - Pokémon  -> live API (PokemonLiveProvider), demo fallback on failure
-//   - Sports   -> demo data (no free, CORS-friendly sold-comp API exists;
-//                 this is the piece that needs a paid backend in production)
+//   - Sports  -> demo data (the hero category; production licenses a sold-comp
+//                feed — eBay / CardLadder / Market Movers)
+//   - Pokémon -> live API (pokemontcg.io) when there's a query; proof that the
+//                engine runs on real data today
 //
-// Both providers return the same shapes, so the UI/verdict code is agnostic.
+// Sports is listed first so basketball leads the results, per the deck.
 // ---------------------------------------------------------------------------
 
 const Providers = {
@@ -16,7 +17,12 @@ const Providers = {
     const q = (query || "").trim();
     const tasks = [];
 
-    // Pokémon: live when there's a query, else demo "featured" for instant paint.
+    // Sports demo — instant, leads the list.
+    if (game === "sports" || game === "all") {
+      tasks.push(Promise.resolve(MockProvider.search(q, "sports")));
+    }
+
+    // Pokémon live — only with a real query (no free featured list).
     if (game === "pokemon" || game === "all") {
       if (q.length >= 2) {
         tasks.push(
@@ -27,17 +33,10 @@ const Providers = {
             })
             .catch((e) => {
               this.lastLiveError = e.message || "live lookup failed";
-              return MockProvider.search(q, "pokemon"); // graceful fallback
+              return [];
             })
         );
-      } else {
-        tasks.push(Promise.resolve(MockProvider.search(q, "pokemon")));
       }
-    }
-
-    // Sports: always demo.
-    if (game === "sports" || game === "all") {
-      tasks.push(Promise.resolve(MockProvider.search(q, "sports")));
     }
 
     const groups = await Promise.all(tasks);

@@ -1,19 +1,19 @@
 // ---------------------------------------------------------------------------
-// App controller: capture → match → price → verdict.
-// Talks only to window.Providers (live Pokémon + demo sports).
+// Hardwood app controller. The "one screen, the whole answer":
+// find a card → big value + trend + context → punch in a price → verdict.
 // ---------------------------------------------------------------------------
 
 const $ = (sel) => document.querySelector(sel);
 
 const state = {
   game: "all",
-  selectedCard: null,
+  card: null,
   variant: null,
-  searchSeq: 0, // guards against out-of-order async search responses
+  variantIndex: 0,
 };
 
 function showStep(id) {
-  ["step-capture", "step-price", "step-verdict"].forEach((s) =>
+  ["step-capture", "step-card"].forEach((s) =>
     $("#" + s).classList.toggle("hidden", s !== id)
   );
   window.scrollTo({ top: 0, behavior: "smooth" });
@@ -28,81 +28,102 @@ function money(n, currency = "USD") {
 $("#photo").addEventListener("change", (e) => {
   const file = e.target.files && e.target.files[0];
   if (!file) return;
-  const url = URL.createObjectURL(file);
   const dz = $("#dropzone");
   dz.classList.add("has-photo");
   $("#dropzone-inner").innerHTML = "";
   const img = document.createElement("img");
   img.className = "preview-img";
-  img.src = url;
+  img.src = URL.createObjectURL(file);
   img.alt = "Your card";
   $("#dropzone-inner").appendChild(img);
 });
 
 // ---------------------------- SEARCH / MATCH --------------------------------
-function sourceBadge(src) {
-  if (src === "live") return `<span class="badge live">● LIVE</span>`;
+function badge(c) {
+  if (c.source === "live") return `<span class="badge live">● LIVE</span>`;
   return `<span class="badge demo">DEMO</span>`;
 }
-
-function resultThumb(c) {
-  if (c.image) return `<span class="emoji img"><img src="${c.image}" alt="" loading="lazy"/></span>`;
-  return `<span class="emoji">${c.emoji}</span>`;
+function thumb(c) {
+  return c.image
+    ? `<span class="emoji img"><img src="${c.image}" alt="" loading="lazy"/></span>`
+    : `<span class="emoji">${c.emoji}</span>`;
 }
 
-function renderList(list) {
+function renderList(list, loadingLive) {
   const ul = $("#results");
   ul.innerHTML = "";
-  if (!list.length) {
-    ul.innerHTML = `<li class="empty">No matching cards.<br/>Try “Charizard”, “Pikachu”, “Wembanyama”, or “Luka”.</li>`;
+  if (!list.length && !loadingLive) {
+    const q = $("#search").value.trim();
+    ul.innerHTML =
+      state.game === "pokemon" && q.length < 2
+        ? `<li class="empty">Type a name to search live Pokémon prices.</li>`
+        : `<li class="empty">No matches.<br/>Try “Wembanyama”, “Jordan”, “LeBron”, or a Pokémon like “Charizard”.</li>`;
     return;
   }
   list.forEach((c) => {
     const li = document.createElement("li");
     li.className = "result";
     li.innerHTML = `
-      ${resultThumb(c)}
+      ${thumb(c)}
       <span class="meta">
-        <div class="r-name">${c.name} ${sourceBadge(c.source)}</div>
+        <div class="r-name">${c.name} ${badge(c)}</div>
         <div class="r-sub">${c.subtitle}</div>
       </span>
       <span class="chev">›</span>`;
     li.addEventListener("click", () => selectCard(c.id));
     ul.appendChild(li);
   });
+  if (loadingLive) {
+    const s = document.createElement("li");
+    s.className = "empty live-spin";
+    s.textContent = "Searching live Pokémon prices…";
+    ul.appendChild(s);
+  }
 }
 
 let searchTimer = null;
 function scheduleSearch() {
   clearTimeout(searchTimer);
   const q = $("#search").value.trim();
-  if (q.length >= 2) $("#results").innerHTML = `<li class="empty">Searching live prices…</li>`;
-  searchTimer = setTimeout(runSearch, 280);
+  if (q.length >= 2 && (state.game === "pokemon" || state.game === "all")) {
+    // sports renders instantly; only the live half needs a spinner hint
+  }
+  searchTimer = setTimeout(runSearch, 260);
 }
 
+let searchSeq = 0;
 async function runSearch() {
-  const seq = ++state.searchSeq;
+  const seq = ++searchSeq;
   const q = $("#search").value;
-  let list = [];
+  const qlen = q.trim().length;
+
+  // Render the instant (demo sports) half first; the live half streams in.
+  const livePending =
+    (state.game === "pokemon" || state.game === "all") && qlen >= 2;
+  const instant =
+    state.game === "sports" || state.game === "all"
+      ? MockProvider.search(q, "sports")
+      : [];
+  renderList(instant, livePending);
+
+  let list = instant;
   try {
     list = await Providers.search(q, state.game);
   } catch (e) {
-    list = [];
+    list = instant;
   }
-  if (seq !== state.searchSeq) return; // a newer search superseded this one
+  if (seq !== searchSeq) return;
   renderList(list);
-  // surface a quiet note if live data fell back to demo
-  if (Providers.lastLiveError && q.trim().length >= 2) {
+  if (Providers.lastLiveError && qlen >= 2) {
     const note = document.createElement("li");
     note.className = "empty";
     note.style.paddingTop = "8px";
-    note.textContent = "⚠︎ Live Pokémon prices unavailable right now — showing demo data.";
+    note.textContent = "⚠︎ Live Pokémon prices are slow/unavailable right now — try again shortly.";
     $("#results").appendChild(note);
   }
 }
 
 $("#search").addEventListener("input", scheduleSearch);
-
 document.querySelectorAll(".seg-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     document.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
@@ -112,159 +133,219 @@ document.querySelectorAll(".seg-btn").forEach((btn) => {
   });
 });
 
-// ---------------------------- PRICE STEP -----------------------------------
+// ---------------------------- CARD SCREEN ----------------------------------
 async function selectCard(id) {
   $("#results").style.opacity = "0.5";
   const card = await Providers.getCard(id);
   $("#results").style.opacity = "";
-
   if (!card || !card.variants || !card.variants.length) {
     alert(
       Providers.lastLiveError
-        ? "Couldn't load live prices for that card. Try another or check your connection."
+        ? "Couldn't load live prices for that card. Try another."
         : "No pricing available for that card yet."
     );
     return;
   }
-  state.selectedCard = card;
+  state.card = card;
+  state.variantIndex = 0;
+  state.variant = card.variants[0];
 
   const head = card.image
     ? `<span class="emoji img big"><img src="${card.image}" alt=""/></span>`
     : `<span class="emoji">${card.emoji}</span>`;
+  const sport = card.sport ? `<span class="sport-tag">${card.sport}</span>` : "";
   $("#card-head").innerHTML = `
     ${head}
-    <span>
-      <div class="ch-name">${card.name} ${sourceBadge(card.source)}</div>
-      <div class="ch-sub">${card.subtitle}</div>
+    <span class="ch-meta">
+      <div class="ch-name">${card.name} ${badge(card)}</div>
+      <div class="ch-sub">${sport}${card.subtitle}</div>
     </span>`;
 
-  const grade = $("#grade");
-  grade.innerHTML = "";
+  // grade pills
+  const g = $("#grades");
+  g.innerHTML = "";
   card.variants.forEach((v, i) => {
-    const opt = document.createElement("option");
-    opt.value = String(i);
-    opt.textContent = v.grade;
-    grade.appendChild(opt);
+    const b = document.createElement("button");
+    b.className = "grade-pill" + (i === 0 ? " active" : "");
+    b.textContent = v.grade;
+    b.addEventListener("click", () => {
+      state.variantIndex = i;
+      state.variant = card.variants[i];
+      document.querySelectorAll(".grade-pill").forEach((p, j) =>
+        p.classList.toggle("active", j === i)
+      );
+      refresh();
+    });
+    g.appendChild(b);
   });
-  state.variant = card.variants[0];
-  grade.onchange = () => {
-    state.variant = card.variants[Number(grade.value)];
-  };
 
   $("#asking").value = "";
-  showStep("step-price");
+  $("#comps-detail").classList.add("hidden");
+  $("#comps-toggle").textContent = "See the sales behind this ▾";
+  refresh();
+  showStep("step-card");
 }
 
-$("#evaluate").addEventListener("click", () => {
+$("#asking").addEventListener("input", refresh);
+
+function refresh() {
   const asking = parseFloat($("#asking").value);
-  if (!asking || asking <= 0) {
-    $("#asking").focus();
-    $("#asking").parentElement.style.borderColor = "var(--red)";
+  const info = VerdictEngine.evaluate(isNaN(asking) ? undefined : asking, state.variant);
+  renderValueBlock(info);
+  renderVerdict(info);
+  renderComps(info);
+}
+
+// ----- big value + trend + sparkline + context -----
+function sparkline(history) {
+  const svg = $("#spark");
+  if (!history || history.length < 2) {
+    svg.innerHTML = "";
     return;
   }
-  $("#asking").parentElement.style.borderColor = "";
-  const result = VerdictEngine.evaluate(asking, state.variant);
-  renderVerdict(result);
-  showStep("step-verdict");
-});
+  const min = Math.min(...history);
+  const max = Math.max(...history);
+  const span = max - min || 1;
+  const W = 240, H = 56, pad = 4;
+  const pts = history.map((v, i) => {
+    const x = (i / (history.length - 1)) * W;
+    const y = H - pad - ((v - min) / span) * (H - pad * 2);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const up = history[history.length - 1] >= history[0];
+  const stroke = up ? "var(--green)" : "var(--red)";
+  svg.innerHTML = `
+    <polyline points="${pts.join(" ")}" fill="none" stroke="${stroke}" stroke-width="2"
+      stroke-linejoin="round" stroke-linecap="round" />`;
+}
 
-// ---------------------------- VERDICT --------------------------------------
-const VERDICT_META = {
-  undervalued: { emoji: "🤑", headline: "Undervalued" },
-  fair: { emoji: "👍", headline: "Fair value" },
-  overvalued: { emoji: "🚩", headline: "Overvalued" },
+function renderValueBlock(info) {
+  const cur = info.currency;
+  $("#value-big").textContent = money(Math.round(info.market), cur);
+
+  // trend
+  const t = $("#trend");
+  if (info.history && info.history.length >= 2) {
+    const first = info.history[0];
+    const last = info.history[info.history.length - 1];
+    const pct = Math.round(((last - first) / first) * 100);
+    const up = pct > 0, flat = pct === 0;
+    t.className = "trend " + (flat ? "flat" : up ? "up" : "down");
+    t.textContent = `${flat ? "▬" : up ? "▲" : "▼"} ${Math.abs(pct)}% recent`;
+  } else {
+    t.className = "trend live";
+    t.textContent = info.dataType === "points" ? "live price" : "";
+  }
+  sparkline(info.history);
+
+  // context line — pop · last sale, or source/updated for live
+  const parts = [];
+  if (info.dataType === "points") {
+    if (info.source) parts.push(info.source);
+    if (info.updatedAt) parts.push("updated " + info.updatedAt);
+  } else {
+    parts.push(info.population != null ? `Pop ${info.population.toLocaleString()}` : "Raw");
+    if (info.lastSale)
+      parts.push(`last sold ${money(info.lastSale.price, cur)} · ${info.lastSale.daysAgo}d ago`);
+  }
+  $("#context-line").textContent = parts.join("  ·  ");
+}
+
+// ----- verdict -----
+const VMETA = {
+  good: { label: "GOOD DEAL", emoji: "🤑" },
+  fair: { label: "FAIR", emoji: "👍" },
+  overpay: { label: "OVERPAY", emoji: "🚩" },
 };
 
-function verdictHeader(r) {
-  const meta = VERDICT_META[r.label];
-  const cur = r.points && r.points.currency;
-  return `
-    <div class="verdict-card ${r.label}">
-      <div class="v-badge">${meta.headline}</div>
-      <div class="v-emoji">${meta.emoji}</div>
-      <div class="v-headline">${money(r.asking, cur)}</div>
-      <div class="v-blurb">${r.blurb}</div>
-      <div class="conf ${r.confidence.level}">
-        <span class="cdot"></span>${r.confidence.level} confidence
+function renderVerdict(info) {
+  const out = $("#verdict-out");
+  $("#comps-toggle").hidden = false;
+  if (!info.verdict) {
+    out.innerHTML = "";
+    return;
+  }
+  const v = info.verdict;
+  const meta = VMETA[v.label];
+  const cur = info.currency;
+  out.innerHTML = `
+    <div class="verdict-card ${v.label}">
+      <div class="v-top">
+        <span class="v-badge">${meta.label}</span>
+        <span class="v-emoji">${meta.emoji}</span>
       </div>
-      <div class="conf-note">${r.confidence.note}</div>
+      <div class="v-call">${v.call}</div>
+      <div class="v-band">Fair-value band: <b>${money(Math.round(info.band.low), cur)} – ${money(Math.round(info.band.high), cur)}</b></div>
+      <div class="conf ${info.confidence.level}">
+        <span class="cdot"></span>${info.confidence.level} confidence
+      </div>
+      <div class="conf-note">${info.confidence.note}</div>
     </div>`;
 }
 
-function rangeBar({ bandLabel, markerLabel, lowV, highV, bandLo, bandHi, marker, asking, cur }) {
-  const span = highV - lowV || 1;
-  const pos = (v) => Math.max(0, Math.min(100, ((v - lowV) / span) * 100));
+// ----- expandable comps -----
+function rangeBar(info) {
+  const cur = info.currency;
+  let lo, hi, bandLo, bandHi, marker;
+  if (info.dataType === "comps") {
+    lo = info.stats.low; hi = info.stats.high;
+    bandLo = info.band.low; bandHi = info.band.high; marker = info.market;
+  } else {
+    lo = Math.min(info.band.low, info.asking || info.band.low) * 0.95;
+    hi = Math.max(info.band.high, info.asking || info.band.high) * 1.05;
+    bandLo = info.band.low; bandHi = info.band.high; marker = info.market;
+  }
+  const span = hi - lo || 1;
+  const pos = (x) => Math.max(0, Math.min(100, ((x - lo) / span) * 100));
+  const asking = info.verdict ? info.asking : null;
   return `
     <div class="bar-wrap">
-      <div class="bar-labels"><span>${money(Math.round(lowV), cur)}</span><span>${money(Math.round(highV), cur)}</span></div>
+      <div class="bar-labels"><span>${money(Math.round(lo), cur)}</span><span>${money(Math.round(hi), cur)}</span></div>
       <div class="bar">
         <div class="bar-iqr" style="left:${pos(bandLo)}%; right:${100 - pos(bandHi)}%"></div>
         <div class="bar-median" style="left:${pos(marker)}%"></div>
-        <div class="bar-asking" style="left:${pos(asking)}%"></div>
+        ${asking != null ? `<div class="bar-asking" style="left:${pos(asking)}%"></div>` : ""}
       </div>
       <div class="bar-legend">
-        <span><i class="dot iqr"></i> ${bandLabel}</span>
-        <span><i class="dot med"></i> ${markerLabel}</span>
-        <span><i class="dot ask"></i> this price</span>
+        <span><i class="dot iqr"></i> fair band</span>
+        <span><i class="dot med"></i> market</span>
+        ${asking != null ? `<span><i class="dot ask"></i> this price</span>` : ""}
       </div>
     </div>`;
 }
 
-function renderCompsReceipt(r) {
-  const s = r.stats;
-  return `
-    <div class="receipt">
-      <h3>The sales behind this call</h3>
-      <div class="row"><span class="k">Asking price</span><span class="val big">${money(r.asking)}</span></div>
-      <div class="row"><span class="k">Median recent sale</span><span class="val big">${money(Math.round(s.median))}</span></div>
-      <div class="row"><span class="k">Typical range (middle 50%)</span><span class="val">${money(Math.round(s.q1))} – ${money(Math.round(s.q3))}</span></div>
+function renderComps(info) {
+  const cur = info.currency;
+  let rows;
+  if (info.dataType === "comps") {
+    const s = info.stats;
+    rows = `
+      <div class="row"><span class="k">Market (median sale)</span><span class="val big">${money(Math.round(info.market))}</span></div>
+      <div class="row"><span class="k">Fair band (middle 50%)</span><span class="val">${money(Math.round(s.q1))} – ${money(Math.round(s.q3))}</span></div>
       <div class="row"><span class="k">Full sold range</span><span class="val">${money(s.low)} – ${money(s.high)}</span></div>
-      <div class="row"><span class="k">Based on</span><span class="val">${s.n} sales · ${r.grade} · last ${r.windowDays} days</span></div>
-      ${rangeBar({ bandLabel: "middle 50% of sales", markerLabel: "median", lowV: s.low, highV: s.high, bandLo: s.q1, bandHi: s.q3, marker: s.median, asking: r.asking, cur: null })}
-    </div>`;
-}
-
-function renderPointsReceipt(r) {
-  const p = r.points;
-  const cur = p.currency;
-  // Bar window centered on market so the fair band and asking are both visible.
-  const lo = Math.min(p.fairLow, r.asking) * 0.95;
-  const hi = Math.max(p.fairHigh, r.asking) * 1.05;
-  const updated = r.updatedAt ? ` · updated ${r.updatedAt}` : "";
-  const link = r.sourceUrl
-    ? `<a class="src-link" href="${r.sourceUrl}" target="_blank" rel="noopener">view listings ↗</a>`
-    : "";
-  return `
-    <div class="receipt">
-      <h3>The market behind this call</h3>
-      <div class="row"><span class="k">Asking price</span><span class="val big">${money(r.asking, cur)}</span></div>
+      <div class="row"><span class="k">Based on</span><span class="val">${s.n} sales · ${info.grade} · last ${info.windowDays} days</span></div>`;
+  } else {
+    const p = info.points;
+    const link = info.sourceUrl
+      ? `<div class="src-row"><a class="src-link" href="${info.sourceUrl}" target="_blank" rel="noopener">view live listings ↗</a></div>`
+      : "";
+    rows = `
       <div class="row"><span class="k">Market price</span><span class="val big">${money(p.market, cur)}</span></div>
-      <div class="row"><span class="k">Fair band (±12%)</span><span class="val">${money(Math.round(p.fairLow), cur)} – ${money(Math.round(p.fairHigh), cur)}</span></div>
-      ${
-        p.directLow != null
-          ? `<div class="row"><span class="k">Lowest listing</span><span class="val">${money(p.directLow, cur)}</span></div>`
-          : ""
-      }
-      <div class="row"><span class="k">Source</span><span class="val">${r.source}${updated}</span></div>
-      <div class="row"><span class="k">Variant</span><span class="val">${r.grade}</span></div>
-      ${rangeBar({ bandLabel: "fair band (±12%)", markerLabel: "market", lowV: lo, highV: hi, bandLo: p.fairLow, bandHi: p.fairHigh, marker: p.market, asking: r.asking, cur })}
-      ${link ? `<div class="src-row">${link}</div>` : ""}
-    </div>`;
+      <div class="row"><span class="k">Fair band (±12%)</span><span class="val">${money(Math.round(info.band.low), cur)} – ${money(Math.round(info.band.high), cur)}</span></div>
+      ${p.directLow != null ? `<div class="row"><span class="k">Lowest listing</span><span class="val">${money(p.directLow, cur)}</span></div>` : ""}
+      <div class="row"><span class="k">Source</span><span class="val">${info.source}</span></div>${link}`;
+  }
+  $("#comps-detail").innerHTML = `<div class="receipt">${rows}${rangeBar(info)}</div>`;
 }
 
-function renderVerdict(r) {
-  const receipt = r.dataType === "points" ? renderPointsReceipt(r) : renderCompsReceipt(r);
-  $("#verdict-out").innerHTML = verdictHeader(r) + receipt;
-}
-
-// ---------------------------- BACK / RESET ---------------------------------
-$("#back-to-capture").addEventListener("click", () => showStep("step-capture"));
-$("#back-to-price").addEventListener("click", () => showStep("step-price"));
-$("#start-over").addEventListener("click", () => {
-  $("#search").value = "";
-  runSearch();
-  showStep("step-capture");
+$("#comps-toggle").addEventListener("click", () => {
+  const d = $("#comps-detail");
+  const open = d.classList.toggle("hidden") === false;
+  $("#comps-toggle").textContent = open
+    ? "Hide the sales ▴"
+    : "See the sales behind this ▾";
 });
 
-// ---------------------------- INIT -----------------------------------------
+// ---------------------------- BACK / INIT ----------------------------------
+$("#back-to-capture").addEventListener("click", () => showStep("step-capture"));
 runSearch();

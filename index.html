@@ -3,25 +3,25 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <meta name="theme-color" content="#0b1020" />
-  <title>FairCard — is that card a deal?</title>
+  <meta name="theme-color" content="#0b0e14" />
+  <title>Hardwood — the answer, not the homework</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div class="app">
     <header class="topbar">
       <div class="brand">
-        <span class="logo">🃏</span>
-        <span class="brandname">FairCard</span>
+        <span class="logo">🏀</span>
+        <span class="brandname">HARDWOOD</span>
       </div>
-      <div class="tagline">Snap a card. Know if the price is fair.</div>
+      <div class="tagline">Is it a good price? Get the answer in two seconds.</div>
     </header>
 
     <main id="main">
-      <!-- STEP 1: capture -->
+      <!-- STEP 1: find the card -->
       <section class="step" id="step-capture">
         <h1 class="h1">What card are you looking at?</h1>
-        <p class="sub">Take a photo of the card, then we'll match it.</p>
+        <p class="sub">Snap it for reference, then find the match.</p>
 
         <label class="dropzone" id="dropzone">
           <input type="file" id="photo" accept="image/*" capture="environment" hidden />
@@ -36,62 +36,71 @@
 
         <div class="seg" id="game-seg" role="tablist">
           <button class="seg-btn active" data-game="all">All</button>
-          <button class="seg-btn" data-game="pokemon">Pokémon</button>
           <button class="seg-btn" data-game="sports">Sports</button>
+          <button class="seg-btn" data-game="pokemon">Pokémon</button>
         </div>
 
         <input
           type="search"
           id="search"
           class="search"
-          placeholder="Search e.g. Charizard, Wembanyama, Luka…"
+          placeholder="Search Wembanyama, Luka, Jordan, LeBron…"
           autocomplete="off"
         />
 
         <ul class="results" id="results"></ul>
       </section>
 
-      <!-- STEP 2: price input -->
-      <section class="step hidden" id="step-price">
+      <!-- STEP 2: the one screen — the whole answer -->
+      <section class="step hidden" id="step-card">
         <button class="back" id="back-to-capture">← Pick a different card</button>
 
         <div class="card-head" id="card-head"></div>
 
-        <label class="field-label" for="grade">Condition / grade</label>
-        <select id="grade" class="select"></select>
+        <div class="grades" id="grades"></div>
 
-        <label class="field-label" for="asking">Price it's selling for</label>
-        <div class="money">
-          <span class="money-sign">$</span>
-          <input
-            type="number"
-            id="asking"
-            class="money-input"
-            inputmode="decimal"
-            min="0"
-            step="0.01"
-            placeholder="0.00"
-          />
+        <!-- big number + trend -->
+        <div class="value-block">
+          <div class="value-label">Current value</div>
+          <div class="value-row">
+            <div class="value-big" id="value-big">—</div>
+            <div class="trend" id="trend"></div>
+          </div>
+          <svg class="spark" id="spark" viewBox="0 0 240 56" preserveAspectRatio="none" aria-hidden="true"></svg>
+          <div class="context-line" id="context-line"></div>
         </div>
 
-        <button class="cta" id="evaluate">Check the price →</button>
-      </section>
+        <!-- the killer feature -->
+        <div class="ask-block">
+          <label class="field-label" for="asking">Is it a good price? Punch in what they're asking.</label>
+          <div class="money">
+            <span class="money-sign">$</span>
+            <input
+              type="number"
+              id="asking"
+              class="money-input"
+              inputmode="decimal"
+              min="0"
+              step="0.01"
+              placeholder="0.00"
+            />
+          </div>
+        </div>
 
-      <!-- STEP 3: verdict -->
-      <section class="step hidden" id="step-verdict">
-        <button class="back" id="back-to-price">← Change price</button>
         <div id="verdict-out"></div>
-        <button class="cta ghost" id="start-over">Check another card</button>
+
+        <button class="comps-toggle" id="comps-toggle" hidden>See the sales behind this ▾</button>
+        <div id="comps-detail" class="hidden"></div>
       </section>
     </main>
 
     <footer class="foot">
       <p class="trust">
-        Verdicts use <strong>recent sold / market prices</strong> — not asking prices.
-        We always show the data behind the call.
+        Verdicts use <strong>recent sold prices</strong> — not asking prices —
+        and a band that widens when sales are thin. We show the data behind every call.
       </p>
       <p class="disclaimer">
-        Pokémon prices live from TCGplayer via pokemontcg.io · sports prices are demo data · not financial advice
+        Sports = demo data (pending a licensed feed) · Pokémon = live from TCGplayer · not financial advice
       </p>
     </footer>
   </div>

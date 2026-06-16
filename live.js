@@ -13,6 +13,23 @@
 
 const PKM_API = "https://api.pokemontcg.io/v2/cards";
 
+// pokemontcg.io can be slow/flaky. Never let it hang the UI — bail after 9s
+// so the app falls back to its graceful "unavailable" state.
+async function fetchJson(url, ms = 9000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) throw new Error("Pokémon API " + res.status);
+    return await res.json();
+  } catch (e) {
+    if (e.name === "AbortError") throw new Error("Pokémon API timed out");
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Build a Lucene-ish name query: "char iz" -> name:char* name:iz*
 function buildQuery(raw) {
   const tokens = (raw || "")
@@ -106,9 +123,7 @@ const PokemonLiveProvider = {
     const url = `${PKM_API}?q=${encodeURIComponent(
       q
     )}&pageSize=30&orderBy=-set.releaseDate&select=id,name,number,rarity,set,images,tcgplayer,cardmarket`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error("Pokémon API " + res.status);
-    const json = await res.json();
+    const json = await fetchJson(url);
     // Only surface cards we can actually price — no dead ends for the user.
     return (json.data || [])
       .filter((c) => toVariants(c).length > 0)
@@ -118,9 +133,7 @@ const PokemonLiveProvider = {
 
   async getCard(liveId) {
     const apiId = liveId.replace(/^live:/, "");
-    const res = await fetch(`${PKM_API}/${encodeURIComponent(apiId)}`);
-    if (!res.ok) throw new Error("Pokémon API " + res.status);
-    const card = (await res.json()).data;
+    const card = (await fetchJson(`${PKM_API}/${encodeURIComponent(apiId)}`)).data;
     const variants = toVariants(card);
     return {
       id: liveId,

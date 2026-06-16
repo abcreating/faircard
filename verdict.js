@@ -1,16 +1,17 @@
 // ---------------------------------------------------------------------------
-// Verdict engine.
+// Hardwood verdict engine.
 //
-// Given an asking price and a set of recent SOLD comps, decide whether the
-// asking price is Undervalued / Fair / Overvalued — and, just as important,
-// show the work so the user can trust (or distrust) the call.
+// Punch in an asking price → GOOD DEAL / FAIR / OVERPAY in plain English,
+// judged against a fair-value BAND built from recent sales. The band tightens
+// on liquid cards and widens when sales are thin — and we say so (confidence).
 //
-// Approach: the "fair band" is the interquartile range (IQR) of recent sales —
-// i.e. the middle 50% of what cards actually sold for. That's a defensible,
-// human-explainable definition of "fair": most recent buyers paid in this band.
-//   asking < Q1            -> Undervalued (a real deal)
-//   Q1 <= asking <= Q3     -> Fair
-//   asking > Q3            -> Overvalued
+//   asking below band  -> GOOD DEAL  (X% under market — buy)
+//   asking inside band -> FAIR       (at market)
+//   asking above band  -> OVERPAY    (X% over market — counter or pass)
+//
+// "market" = the anchor value: median of recent sold comps (demo data) or the
+// TCGplayer market price (live Pokémon). The band is the middle 50% of sales
+// (IQR) for comps, or market ±12% for aggregate live data.
 // ---------------------------------------------------------------------------
 
 function percentile(sortedAsc, p) {
@@ -22,100 +23,92 @@ function percentile(sortedAsc, p) {
   return sortedAsc[lo] + (sortedAsc[hi] - sortedAsc[lo]) * (idx - lo);
 }
 
-// Confidence reflects how much we'd actually trust this verdict:
-//   - more sold comps  = more trustworthy
-//   - tighter spread   = more trustworthy
-function assessConfidence(n, median, iqr) {
-  const spreadRatio = median > 0 ? iqr / median : 1; // relative spread
-  let score = 0;
-  if (n >= 10) score += 2;
-  else if (n >= 5) score += 1;
-  if (spreadRatio <= 0.15) score += 2;
-  else if (spreadRatio <= 0.3) score += 1;
-
-  if (score >= 3) return { level: "High", note: `${n} recent sales, prices clustered tightly` };
-  if (score >= 1) return { level: "Medium", note: `${n} recent sales, moderate price spread` };
-  return { level: "Low", note: `Only ${n} recent sales or wide price spread — treat as a rough guide` };
+function assessConfidence(n, market, bandWidth) {
+  const spread = market > 0 ? bandWidth / market : 1;
+  // Sales count drives confidence first — a thin market is low-confidence even
+  // if the few sales happen to cluster. This is the deck's trust feature.
+  if (n < 5)
+    return { level: "Low", note: `Only ${n} recent sales — thin market, treat as a rough read.` };
+  if (spread > 0.45)
+    return { level: "Low", note: `${n} sales but widely scattered prices — low confidence.` };
+  if (n >= 10 && spread <= 0.2)
+    return { level: "High", note: `${n} recent sales, prices clustered tight.` };
+  return { level: "Medium", note: `${n} recent sales, moderate spread.` };
 }
 
-// Live providers give an aggregate market price, not an array of sales.
-// We anchor on the market price (which IS sales-derived) and judge against a
-// tolerance band — and we say so, capping confidence since we can't see N.
-function evaluatePoints(asking, variant) {
+function classify(asking, market, low, high) {
+  if (asking == null || isNaN(asking)) return null;
+  const deltaPct = Math.round(((asking - market) / market) * 100);
+  let label, call;
+  if (asking < low) {
+    label = "good";
+    call = `${Math.abs(deltaPct)}% under market — buy`;
+  } else if (asking > high) {
+    label = "overpay";
+    call = `${Math.abs(deltaPct)}% over market — counter or pass`;
+  } else {
+    label = "fair";
+    call = `inside the band — right at market`;
+  }
+  return { label, call, deltaPct };
+}
+
+// --- demo data: real sold-comp distribution ---
+function fromComps(asking, variant) {
+  const comps = [...variant.comps].sort((a, b) => a - b);
+  const n = comps.length;
+  const market = percentile(comps, 0.5);
+  const low = percentile(comps, 0.25);
+  const high = percentile(comps, 0.75);
+
+  return {
+    dataType: "comps",
+    market,
+    band: { low, high },
+    asking,
+    grade: variant.grade,
+    windowDays: variant.windowDays,
+    population: variant.population ?? null,
+    lastSale: variant.lastSale ?? null,
+    history: variant.history ?? null,
+    stats: { n, low: comps[0], q1: low, median: market, q3: high, high: comps[n - 1] },
+    confidence: assessConfidence(n, market, high - low),
+    verdict: classify(asking, market, low, high),
+  };
+}
+
+// --- live data: aggregate market price + tolerance band ---
+function fromPoints(asking, variant) {
   const pp = variant.pricePoints;
   const market = pp.market;
-  const tol = 0.12; // ±12% "fair" band around market — typical card bid/ask spread
+  const tol = 0.12;
   const low = market * (1 - tol);
   const high = market * (1 + tol);
 
-  let label, blurb;
-  const pct = Math.round((Math.abs(asking - market) / market) * 100);
-  if (asking < low) {
-    label = "undervalued";
-    blurb = `Asking is about ${pct}% below the current market price. Looks like a deal.`;
-  } else if (asking > high) {
-    label = "overvalued";
-    blurb = `Asking is about ${pct}% above the current market price. You're likely overpaying.`;
-  } else {
-    label = "fair";
-    blurb = `Asking is within ~12% of the current market price. This is right around market.`;
-  }
-
   return {
-    label,
-    blurb,
+    dataType: "points",
+    market,
+    band: { low, high },
     asking,
     grade: variant.grade,
-    dataType: "points",
-    points: { ...pp, fairLow: low, fairHigh: high },
+    currency: pp.currency,
+    points: pp,
     source: variant.source,
     sourceUrl: variant.sourceUrl,
     updatedAt: variant.updatedAt,
+    population: null,
+    lastSale: null,
+    history: null,
     confidence: {
       level: "Medium",
-      note: "Based on the market price (aggregated recent sales) — not individual comps, so treat as a solid estimate rather than a precise read.",
+      note: "Live market price (aggregated recent sales) — a solid estimate, not individual comps.",
     },
+    verdict: classify(asking, market, low, high),
   };
 }
 
 function evaluate(asking, variant) {
-  if (variant.pricePoints) return evaluatePoints(asking, variant);
-  const comps = [...variant.comps].sort((a, b) => a - b);
-  const n = comps.length;
-
-  const q1 = percentile(comps, 0.25);
-  const median = percentile(comps, 0.5);
-  const q3 = percentile(comps, 0.75);
-  const low = comps[0];
-  const high = comps[n - 1];
-  const iqr = q3 - q1;
-
-  let label, blurb;
-  if (asking < q1) {
-    label = "undervalued";
-    const pct = Math.round(((median - asking) / median) * 100);
-    blurb = `Asking is below the middle-50% range of recent sales — roughly ${pct}% under the median. Looks like a deal.`;
-  } else if (asking > q3) {
-    label = "overvalued";
-    const pct = Math.round(((asking - median) / median) * 100);
-    blurb = `Asking is above the middle-50% range of recent sales — roughly ${pct}% over the median. You're likely overpaying.`;
-  } else {
-    label = "fair";
-    blurb = `Asking sits inside the middle-50% range of recent sales. This is right around market.`;
-  }
-
-  const confidence = assessConfidence(n, median, iqr);
-
-  return {
-    label,
-    blurb,
-    asking,
-    grade: variant.grade,
-    dataType: "comps",
-    windowDays: variant.windowDays,
-    stats: { n, low, q1, median, q3, high },
-    confidence,
-  };
+  return variant.pricePoints ? fromPoints(asking, variant) : fromComps(asking, variant);
 }
 
 window.VerdictEngine = { evaluate };
